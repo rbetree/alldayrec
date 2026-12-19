@@ -77,6 +77,14 @@ config LR_STORE_CARD_OFF
     depends on LR_STORE_PHONE
     default y
 
+config LR_QUIET
+    bool "Quiet hours: a daily local-time window (CTRL 0x22 QUIET) in which nothing is recorded (lr_quiet.c)"
+    default n
+    help
+        "The phone sends the window and its UTC offset, and TIME (UTC epoch ms) is the clock. Each boot needs a fresh
+        TIME before the window can pause anything: no clock, no pause. The window is kept in NVS (lr/quiet) and may
+        cross midnight. A manual pause (CTRL 0x20) adds to it: PAUSE 0 does not end quiet hours."
+
 config LR_SDHC_SPI
     bool "SD card over SPI by src/sdhc_spi.c: NCS 2.7's driver without its 10 and 30 ms sleeps per command"
     default y

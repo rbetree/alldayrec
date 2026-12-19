@@ -40,12 +40,17 @@
  *               charge:u8 (lr_power.h) features:u8 (bit 0: ACK taken, phone mode; older firmware: no such byte;
  *               bits 1-3: the card, 0 older firmware, 1 takes the stream (or full, lent), 2 none answers, 3 it answers and
  *               fails, 4 no file system: FORMAT takes it, 5 being formatted, 6 does not mount but shows a volume:
- *               GPT, or a FAT/exFAT volume FatFs cannot take; never formatted) card_kb:u32 (the card's size as it
+ *               GPT, or a FAT/exFAT volume FatFs cannot take; never formatted; bit 4: quiet hours, CONFIG_LR_QUIET)
+ *               card_kb:u32 (the card's size as it
  *               answered, file system or not; 0: none answered) mic_gain:i8 (the mic's PDM gain in force, half dB: 0
  *               the default 0x28, -40..40 = -20..+20 dB on the module's own; older firmware: no such byte)
  *               gain_flags:u8 (bit 0: that gain is not the one NVS keeps, the next boot would not take it: its save
  *               still to come, when the system workqueue gets to it, or failed (event GAIN x 1), or NVS's record was bad at boot
- *               (GAIN x 2, the default in force); a GAIN of the same value saves it again)
+ *               (GAIN x 2, the default in force); a GAIN of the same value saves it again) quiet_start_min:u16
+ *               quiet_end_min:u16 quiet_tz_off_min:i16 quiet_flags:u8 (quiet hours: the configuration in force, all
+ *               zero without CONFIG_LR_QUIET; quiet_flags bit 0 enabled, bit 1 in the window now, paused, bit 2 that
+ *               configuration is not (yet) the one NVS keeps, bit 3 a TIME has set the clock this boot; older
+ *               firmware: no such bytes)
  *   ...02 CTRL  write commands, notify replies:
  *               0x01 LIST                -> 0x81 file:u32 size:u32 per file (the open one too, with what the stream
  *                                           has finished), then 0x80 err:i8 open:u32 (the file the stream goes on in)
@@ -78,6 +83,15 @@
  *                                           it. TIME's mic_gain says it, gain_flags bit 0 while not kept. No reply:
  *                                           the write's response once it is in force (not yet kept), an ATT error
  *                                           0x13 past 0x50 or not 2 bytes (the gain unchanged)
+ *               0x22 QUIET start_min:u16 end_min:u16 tz_off_min:i16 flags:u8  quiet hours (CONFIG_LR_QUIET, LR-X1;
+ *                                           lr_quiet.h): a daily local-time window [start, end), minutes of the day,
+ *                                           start > end crosses midnight, tz_off_min local minus UTC (-720..+840),
+ *                                           flags bit 0 enables (start == end: no window). Nothing is kept in the
+ *                                           window, as PAUSE does; a manual PAUSE adds to it (PAUSE 0 ends only
+ *                                           that). Applied at once, then kept in NVS (lr/quiet, every boot starts
+ *                                           with it); a boot needs a TIME before the window acts (no clock: no
+ *                                           pause). TIME's quiet_* says it. No reply: the write's response, an ATT
+ *                                           error 0x13 on a wrong length or value (the configuration unchanged)
  *   ...03 DATA  notify offset:u32 bytes...                 (READ)
  *   ...04 LIVE  notify file:u32 offset:u32 bytes...        each record as it enters the stream, while subscribed;
  *               a gap in the offsets (not subscribed, the link busy or gone) is the phone's to READ. Subscribing

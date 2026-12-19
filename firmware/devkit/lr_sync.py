@@ -8,6 +8,9 @@ when undated) from the card; the open file stays. `log` prints the recorder's ev
     uv run --no-project --with bleak python lr_sync.py log [--name LR-P3-XXXX] [--from SEQ]
     uv run --no-project --with bleak python lr_sync.py gain [DB] [--name LR-P3-XXXX]   the mic's PDM gain in force
         (TIME's mic_gain) and whether NVS keeps it, and with DB (-20..20, 0.5 dB steps) set first: CTRL 0x21
+    uv run --no-project --with bleak python lr_sync.py quiet [START END TZ] [--off] [--name LR-X1-XXXX]   quiet hours
+        in force (TIME's quiet_* fields); with local START/END (HH:MM) and TZ (UTC offset, hours, e.g. +8) set them
+        first: CTRL 0x22
 """
 import asyncio
 import ctypes
@@ -433,7 +436,32 @@ EVENTS = {
     38: ("GAIN", lambda x, a, b: {0: f"mic gain {code_db(a):+.1f} -> {code_db(b):+.1f} dB",
                                   1: f"mic gain {code_db(b):+.1f} dB not kept in NVS: {err(a)} (the next boot takes NVS's)",
                                   2: f"NVS's mic gain record bad ({a} B: {b:08x}), the default 0 dB in force"}.get(x, f"x {x}")),
+    39: ("QUIET", lambda x, a, b: quiet_event(x, a, b)),
 }
+
+
+def hhmm(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def tz_str(minutes: int) -> str:
+    return f"UTC{'+' if minutes >= 0 else '-'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
+def quiet_event(x, a, b):
+    if x == 0:
+        tz = b & 0xFFFF
+        tz = tz - 0x10000 if tz & 0x8000 else tz
+        return f"quiet hours {hhmm(a & 0xFFFF)}-{hhmm(a >> 16)} local ({tz_str(tz)}), {'on' if b >> 16 & 1 else 'off'}"
+    if x == 1:
+        return f"quiet hours not kept in NVS: {err(a)}"
+    if x == 2:
+        return f"NVS's quiet hours record bad ({a} B: {b:08x}), off in force"
+    if x == 3:
+        return f"quiet hours start: recording paused for {a // 60} min {a % 60} s"
+    if x == 4:
+        return f"quiet hours end: recording again after {a // 60} min {a % 60} s"
+    return f"x {x}"
 
 
 def log_records(packets):
@@ -523,6 +551,62 @@ async def gain(name: str, db: float | None):
     got, kept = gain_db(status), gain_kept(status)
     print(f"{dev.name}: mic gain {'unknown (firmware without it)' if got is None else f'{got:+.1f} dB'}"
           + ("" if kept is not False else ", NOT kept in NVS: the next boot takes another (lr_sync.py log: GAIN)"))
+
+
+def quiet_min(s: str) -> int:
+    """local HH:MM -> minutes of the day (CTRL 0x22's start_min / end_min)"""
+    h, m = (int(v) for v in s.split(":"))
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(f"time {s}: HH:MM, 00:00..23:59")
+    return h * 60 + m
+
+
+def quiet_tz(s: str) -> int:
+    """UTC offset in hours (+8, -5, +5.5) -> minutes (CTRL 0x22's tz_off_min)"""
+    v = round(float(s) * 60)
+    if not -720 <= v <= 840:
+        raise ValueError(f"UTC offset {s}: -12..+14 hours")
+    return v
+
+
+def quiet_wire(start: int, end: int, tz: int, flags: int) -> bytes:
+    """CTRL 0x22 QUIET's bytes (lr_quiet.h): op, start_min, end_min, tz_off_min, flags"""
+    return struct.pack("<BHHhB", 0x22, start, end, tz, flags)
+
+
+def quiet_fields(status: bytes):
+    """TIME's quiet_start_min, quiet_end_min, quiet_tz_off_min, quiet_flags; None: no quiet hours in this firmware"""
+    if len(status) < 62 or not status[48] >> 4 & 1:
+        return None
+    start, end, tz = struct.unpack_from("<HHh", status, 55)
+    return start, end, tz, status[61]
+
+
+async def quiet(name: str, start: int | None, end: int | None, tz: int | None, off: bool):
+    dev = await BleakScanner.find_device_by_filter(
+        lambda d, a: U(0) in a.service_uuids and (a.local_name or "").startswith(name), 20)
+    if not dev:
+        sys.exit("no device")
+    async with BleakClient(dev) as c:
+        if start is not None:  # an ATT error (0x13 wrong length or value) raises here; NVS takes it later
+            await c.write_gatt_char(CTRL, quiet_wire(start, end, tz, 0 if off else 1), response=True)
+            await asyncio.sleep(0.5)
+        elif off:  # turn off the window in force, keeping it
+            f = quiet_fields(await c.read_gatt_char(TIME))
+            if f is None:
+                sys.exit(f"{dev.name}: no quiet hours in this firmware (TIME features bit 4 clear)")
+            await c.write_gatt_char(CTRL, quiet_wire(f[0], f[1], f[2], 0), response=True)
+            await asyncio.sleep(0.5)
+        status = await c.read_gatt_char(TIME)
+    f = quiet_fields(status)
+    if f is None:
+        print(f"{dev.name}: no quiet hours in this firmware (TIME features bit 4 clear)")
+        return
+    start, end, tz, flags = f
+    print(f"{dev.name}: quiet hours {hhmm(start)}-{hhmm(end)} local ({tz_str(tz)}), {'on' if flags & 1 else 'off'}"
+          + (", in the window now, paused" if flags & 2 else "")
+          + (", NOT kept in NVS yet" if flags & 4 else "")
+          + (", clock set by TIME" if flags & 8 else ", no TIME clock yet: not pausing"))
 
 
 def selftest():
@@ -631,6 +715,20 @@ def selftest():
     assert EVENTS[38][1](0, 0x28, 0x34) == "mic gain +0.0 -> +6.0 dB"
     assert EVENTS[38][1](1, (-5) & 0xFFFFFFFF, 0x1b) == "mic gain -6.5 dB not kept in NVS: -5 -EIO (the next boot takes NVS's)"
     assert EVENTS[38][1](2, 2, 0xD720) == "NVS's mic gain record bad (2 B: 0000d720), the default 0 dB in force"
+    assert hhmm(1380) == "23:00" and hhmm(420) == "07:00" and tz_str(480) == "UTC+08:00" and tz_str(-300) == "UTC-05:00"
+    assert quiet_min("23:00") == 1380 and quiet_tz("+8") == 480 and quiet_tz("-5.5") == -330
+    assert quiet_wire(1380, 420, 480, 1) == bytes([0x22, 0x64, 0x05, 0xa4, 0x01, 0xe0, 0x01, 0x01])
+    assert EVENTS[39][1](0, 1380 | 420 << 16, 480 | 1 << 16) == "quiet hours 23:00-07:00 local (UTC+08:00), on"
+    assert EVENTS[39][1](0, 1380 | 420 << 16, (-300 & 0xFFFF) | 0 << 16) == "quiet hours 23:00-07:00 local (UTC-05:00), off"
+    assert EVENTS[39][1](1, (-5) & 0xFFFFFFFF, 0) == "quiet hours not kept in NVS: -5 -EIO"
+    assert EVENTS[39][1](2, 14, 0x0101FDE0) == "NVS's quiet hours record bad (14 B: 0101fde0), off in force"
+    assert EVENTS[39][1](3, 28800, 0) == "quiet hours start: recording paused for 480 min 0 s"
+    assert EVENTS[39][1](4, 28800, 0) == "quiet hours end: recording again after 480 min 0 s"
+    assert quiet_fields(bytes(62)) is None
+    s = bytearray(62)
+    s[48] = 1 << 4
+    struct.pack_into("<HHhB", s, 55, 1380, 420, -300, 0x0B)
+    assert quiet_fields(bytes(s)) == (1380, 420, -300, 0x0B)
     print("selftest ok")
 
 
@@ -643,6 +741,16 @@ if __name__ == "__main__":
     if sys.argv[1] == "gain":
         v = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else None
         sys.exit(asyncio.run(gain(arg("--name", "LR-"), None if v is None else float(v))))
+    if sys.argv[1] == "quiet":
+        rest = list(sys.argv[2:])
+        if "--name" in rest:
+            del rest[rest.index("--name"):rest.index("--name") + 2]
+        off = "--off" in rest
+        rest = [v for v in rest if v != "--off"]
+        if len(rest) not in (0, 3):
+            sys.exit("usage: lr_sync.py quiet [START END TZ] [--off] [--name LR-X1-XXXX]")
+        cfg = (quiet_min(rest[0]), quiet_min(rest[1]), quiet_tz(rest[2]), off) if rest else (None, None, None, False)
+        sys.exit(asyncio.run(quiet(arg("--name", "LR-"), *cfg)))
     d = Path(sys.argv[1])
     d.mkdir(parents=True, exist_ok=True)
     asyncio.run(main(d, "--delete" in sys.argv, arg("--name", "LR-"), float(arg("--follow", 0)), arg("--server"),

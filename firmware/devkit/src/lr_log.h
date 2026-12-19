@@ -105,6 +105,10 @@
  *                   it, a the error, b the code in force not kept (the next boot takes NVS's); x 2 at boot NVS's
  *                   record failed its check, the default in force: a its length, b its first 4 bytes (one each boot
  *                   until a GAIN writes it again)
+ *    39 QUIET       quiet hours (lr_quiet.c): x 0 CTRL QUIET set it, a start_min | end_min << 16, b (uint16_t)
+ *                   tz_off_min | flags << 16; x 1 NVS did not take it, a the error; x 2 at boot NVS's record failed
+ *                   its check, off in force: a its length, b its first 4 bytes; x 3 the window started, paused, a the
+ *                   window's seconds; x 4 the window ended, recording again, a the seconds it paused
  *
  * Each record has a sequence number, one more than the last, across boots: a reader asks for those from the last
  * it has. Records gather in RAM (__noinit: a crash or watchdog reset keeps them for the next boot) and go to flash
@@ -118,7 +122,7 @@ enum {
     LR_DISCONNECT, LR_PARAM, LR_MTU, LR_PHY, LR_TIME, LR_SECURITY, LR_PAIRED, LR_PAIR_FAIL, LR_FORGET, LR_DROPPED,
     LR_SEGMENT, LR_DFU, LR_HEARTBEAT, LR_STACKS, LR_SD_RESET, LR_SD_WRITES, LR_READ, LR_READ_TIME, LR_SWITCH,
     LR_POWER, LR_LIVE_LOST, LR_HEALTH, LR_CARD_ID, LR_CARD_SIZE, LR_SD_ERRORS, LR_PHONE, LR_FORMAT, LR_NVS_FAIL,
-    LR_GAIN,
+    LR_GAIN, LR_QUIET,
     LR_UPTIME = 0x80,
 };
 

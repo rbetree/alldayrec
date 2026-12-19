@@ -107,6 +107,18 @@ uv run --no-project --with bleak python lr_sync.py gain --name LR-P3-XXXX       
 uv run --no-project --with bleak python lr_sync.py gain 6 --name LR-P3-XXXX      # 设成 +6 dB（0x34）
 ```
 
+安静时段（`CONFIG_LR_QUIET`，只在 `sdmod`/LR-X1 上打开，Kconfig 默认 n）：每天一个本地时间窗口，窗口内什么都不录（同 CTRL 0x20 暂停，帧号照常计数），到点自动停、到点自动恢复，可跨午夜（如 23:00–07:00）。手机用 CTRL 写 `0x22 start_min:u16 end_min:u16 tz_off_min:i16 flags:u8`（小端，共 8 字节：op + 7 字节；`start_min`/`end_min` 是本地当天分钟数 0–1439，`start_min > end_min` 跨午夜，`start_min == end_min` 没有窗口；`tz_off_min` 是本地时间减 UTC 的分钟数 −720..+840；`flags` bit 0 开启，其余位必须为 0）。长度或值不对回 ATT 错误 0x13、配置不变；生效后回写响应，同时交给系统工作队列存 NVS（`lr/quiet`，7 字节加按位取反共 14 字节，翻一位就对不上），以后每次开机都用它。协议字节和纯逻辑见 `src/lr_quiet.h`。
+
+墙钟来自手机的 TIME（UTC epoch ms）：收到 TIME 后固件用 uptime 推算当前 UTC，本地时间再加 `tz_off_min`；2020 年以前或 2100 年以后的 TIME 不用于安静时段。每次开机都要重新收到一次 TIME 才开始判断：没对时（刚开机、没有手机）时一律不停录，避免用旧时间误停；对时后即使手机断开，时钟也按 uptime 继续走（≤250 ppm，8 h 约 7 s），窗口照常切换。重启保留窗口配置、不保留时钟；夏令时或时区变化由 App 重发 `0x22` 带新的 `tz_off_min`。System OFF 不能定时唤醒，安静时段只在 System ON 下由定时器切换。
+
+与手动暂停 CTRL 0x20 叠加：任一个生效就不录，互不取消；窗口内写 `PAUSE 0` 只结束手动暂停，窗口内仍不录；手动暂停比窗口晚结束时，继续暂停到手动暂停结束。TIME 读取的 `pause_left_s`（偏移 43）是两者中较长的剩余秒数；偏移 48 的 features bit 4 = 1 表示固件带安静时段；偏移 55..60 是 `start_min:u16 end_min:u16 tz_off_min:i16`，偏移 61 的 `quiet_flags`：bit 0 已开启、bit 1 当前在窗口内（暂停中）、bit 2 配置还没存进 NVS、bit 3 本次开机已收到 TIME；老固件没有这些字节。事件日志 QUIET（39）：x 0 设置、x 1 存 NVS 失败、x 2 开机记录校验失败、x 3 窗口开始、x 4 窗口结束。窗口内只停采集（麦克风、编解码、蓝牙、卡照旧，电流与手动暂停相同），没有为省电关外设。
+
+```bash
+uv run --no-project --with bleak python lr_sync.py quiet --name LR-X1-XXXX                   # 读当前配置与状态
+uv run --no-project --with bleak python lr_sync.py quiet 23:00 07:00 +8 --name LR-X1-XXXX     # 23:00–07:00 本地（UTC+8）开启
+uv run --no-project --with bleak python lr_sync.py quiet --off --name LR-X1-XXXX              # 关闭，保留窗口
+```
+
 参考客户端 `lr_sync.py`（对时、列文件含当前段、读取、可选跟读 LIVE 并和卡上逐字节比对、按 `'T'` 还原墙钟时间、导出 WAV、可选删除）：
 
 ```bash

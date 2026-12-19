@@ -28,6 +28,7 @@
 #include "speaker.h"
 #include "lr_log.h"
 #include "lr_power.h"
+#include "lr_quiet.h"
 #include "lr_store.h"
 // #include "friend.h"
 LOG_MODULE_REGISTER(transport, CONFIG_LOG_DEFAULT_LEVEL);
@@ -278,8 +279,8 @@ static K_WORK_DELAYABLE_DEFINE(unencrypted_work, unencrypted_check);
 
 volatile uint8_t lr_led_paired;  // main.c: half-seconds of the green "paired" blinks left
 static atomic_t bonds;           // bonded phones
-static volatile bool paused;
-static int64_t pause_end_ms;     // uptime the pause ends at
+static volatile bool paused;     // the manual pause (CTRL 0x20); quiet hours come on top (lr_quiet.h)
+static int64_t pause_end_ms;     // uptime the manual pause ends at
 
 static void count_bond(const struct bt_bond_info *info, void *n)
 {
@@ -293,7 +294,7 @@ int lr_bond_count(void)
 
 bool lr_paused(void)
 {
-    return paused;
+    return paused || lr_quiet_paused();
 }
 
 static bool capturing(void)
@@ -367,6 +368,11 @@ static void adv_refresh(void)
     k_work_reschedule(&adv_work, K_NO_WAIT);
 }
 
+void lr_pause_refresh(void)
+{
+    adv_refresh();  // the scan response's paused bit and the advertising state
+}
+
 #ifdef CONFIG_LR_POWER_DEBUG
 static void hold_end(struct k_work *work)
 {
@@ -405,7 +411,7 @@ static void count_bonds(void)
 static void pause_end(struct k_work *work)
 {
     paused = false;
-    LOG_INF("recording again");
+    LOG_INF("%s", lr_quiet_paused() ? "manual pause over: quiet hours still pause" : "recording again");
     adv_refresh();
 }
 static K_WORK_DELAYABLE_DEFINE(pause_work, pause_end);
@@ -427,7 +433,8 @@ void lr_pause(uint32_t s)
 
 uint32_t lr_pause_left(void)
 {
-    return paused ? DIV_ROUND_UP(MAX(pause_end_ms - k_uptime_get(), 0), 1000) : 0;
+    uint32_t manual = paused ? DIV_ROUND_UP(MAX(pause_end_ms - k_uptime_get(), 0), 1000) : 0;
+    return MAX(manual, lr_quiet_left_s());  // either pause holds the recorder until it ends
 }
 
 //

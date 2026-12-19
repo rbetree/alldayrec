@@ -15,6 +15,7 @@
 
 #include "lr_log.h"
 #include "lr_power.h"
+#include "lr_quiet.h"
 #include "mic.h"
 #include "sdcard.h"
 #include "usb.h"
@@ -526,7 +527,7 @@ static void put_sync(uint32_t frame, uint64_t epoch)
 //
 // Commands, handled on the store's own thread: SD access and notifications may block, the BT RX thread must not
 //
-enum { LIST = 1, READ = 2, STOP = 3, DELETE = 4, FORGET = 5, USB_DISK = 6, LOG = 7, ACK = 8, FORMAT = 9, SYNC = 0x10, UNLEND = 0x12, FOLLOW = 0x13, PAUSE = 0x20, GAIN = 0x21, DEBUG = 0x30 };
+enum { LIST = 1, READ = 2, STOP = 3, DELETE = 4, FORGET = 5, USB_DISK = 6, LOG = 7, ACK = 8, FORMAT = 9, SYNC = 0x10, UNLEND = 0x12, FOLLOW = 0x13, PAUSE = 0x20, GAIN = 0x21, QUIET = 0x22, DEBUG = 0x30 };
 struct cmd {
     uint8_t op;
     uint32_t file, offset;
@@ -557,6 +558,7 @@ static ssize_t time_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
     }
     struct cmd c = {.op = SYNC, .epoch = sys_get_le64(buf), .frame = transport_frame_no};
     lr_log(LR_TIME, 0, c.epoch, c.epoch >> 32);
+    lr_quiet_time(c.epoch);  // the wall clock for quiet hours (lr_quiet.c)
     k_msgq_put(&cmds, &c, K_NO_WAIT);
     return len;
 }
@@ -589,7 +591,9 @@ static ssize_t time_read(struct bt_conn *conn, const struct bt_gatt_attr *attr, 
                          uint16_t offset)
 {
     extern int16_t usb_diag[4];
-    uint8_t v[55];
+    struct lr_quiet_cfg qc;
+    bool qkept, qknown;
+    uint8_t v[62];
     sys_put_le16(boot, v);
     sys_put_le32(transport_frame_no, v + 2);
     sys_put_le16(store_err, v + 6);
@@ -607,10 +611,15 @@ static ssize_t time_read(struct bt_conn *conn, const struct bt_gatt_attr *attr, 
     v[42] = MIN(lr_bond_count(), UINT8_MAX);
     sys_put_le32(lr_pause_left(), v + 43);
     v[47] = lr_charge();  // a phone reads this byte every few seconds while it reads no backlog
-    v[48] = IS_ENABLED(CONFIG_LR_STORE_PHONE) | card_state() << 1;  // bit 0: ACK taken (phone mode); an app acks only then
+    v[48] = IS_ENABLED(CONFIG_LR_STORE_PHONE) | card_state() << 1 | lr_quiet_supported() << 4;  // bit 0: ACK taken (phone mode); bit 4: quiet hours
     sys_put_le32(lr_sd_sectors / 2, v + 49);  // the card's size, KB, as it answered: FORMAT's code
     v[53] = (int8_t)(mic_gain() - 0x28);      // the mic's gain in force, half dB (0x28: 0 dB)
     v[54] = !mic_gain_kept();                 // bit 0: that gain not (yet) the one NVS keeps
+    lr_quiet_get(&qc, &qkept, &qknown);
+    sys_put_le16(qc.start_min, v + 55);
+    sys_put_le16(qc.end_min, v + 57);
+    sys_put_le16((uint16_t)qc.tz_off_min, v + 59);
+    v[61] = (qc.flags & LR_QUIET_ENABLED) | (lr_quiet_paused() ? 2 : 0) | (!qkept ? 4 : 0) | (qknown ? 8 : 0);
     return bt_gatt_attr_read(conn, attr, buf, len, offset, v, sizeof(v));
 }
 
@@ -641,6 +650,9 @@ static ssize_t ctrl_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
     }
     if (c.op == GAIN) {  // never queued, a command would end a READ going on; NVS off this thread (mic_gain.c)
         return len != 2 || mic_set_gain(b[1]) ? BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED) : len;
+    }
+    if (c.op == QUIET) {  // never queued either; NVS off this thread (lr_quiet.c)
+        return lr_quiet_set(b + 1, len - 1) ? BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED) : len;
     }
     if (c.op == ACK && len >= 9) {  // at once too: a command would end a READ going on
         unsigned int key = irq_lock();

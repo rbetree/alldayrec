@@ -26,11 +26,13 @@ struct bt_conn *get_current_connection();
 int bt_on();
 int bt_off();
 
-/* Bound and paused: nothing is recorded while no phone is bonded or while a phone has paused it. */
+/* Bound and paused: nothing is recorded while no phone is bonded or while a phone has paused it, manually (CTRL 0x20)
+ * or by its quiet hours (lr_quiet.c), which add up: PAUSE 0 ends only the manual one. */
 int lr_bond_count(void);
 bool lr_paused(void);
-void lr_pause(uint32_t s);  // s seconds (0: resume now)
-uint32_t lr_pause_left(void);
+void lr_pause(uint32_t s);  // s seconds (0: resume now; quiet hours still hold)
+uint32_t lr_pause_left(void);  // the longer of the two pauses, s
+void lr_pause_refresh(void);  // quiet hours started or ended: advertising's state byte
 extern volatile uint8_t lr_led_paired;  // half-seconds of the green "paired" blinks left
 
 /* CONFIG_LR_POWER_DEBUG: the link dropped and none taken for s seconds (scannable only), then connectable again */

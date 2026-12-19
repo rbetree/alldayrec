@@ -29,6 +29,7 @@ else()
     target_sources(app PRIVATE src/sdcard.c)
 endif()
 target_sources_ifdef(CONFIG_LR_SWITCH app PRIVATE src/lr_switch.c)
+target_sources_ifdef(CONFIG_LR_QUIET app PRIVATE src/lr_quiet.c)
 target_sources_ifdef(CONFIG_LR_BUZZER app PRIVATE src/buzzer.c)
 target_sources_ifdef(CONFIG_LR_RAW_PCM app PRIVATE src/raw_pcm.c)
 
