@@ -23,7 +23,8 @@ EXTRA=(-DCONFIG_OMI_ENABLE_SPEAKER=n -DCONFIG_OMI_ENABLE_HAPTIC=n -DCONFIG_OMI_E
 case $V in
   sdmod) OVL="$OVL;$D/overlay/lr_sdmod.overlay"
          # phone mode on the XIAO, whose card is always powered (no sd-pwr-gpios): the card stops being written, not powered off
-         EXTRA+=(-DCONFIG_LR_STORE_PHONE=y -DCONFIG_LR_STORE_CARD_OFF=n) ;;
+         EXTRA+=(-DCONFIG_LR_STORE_PHONE=y -DCONFIG_LR_STORE_CARD_OFF=n
+                 -DCONFIG_BT_RX_STACK_SIZE=2816 -DCONFIG_SYSTEM_WORKQUEUE_STACK_SIZE=2560) ;;
   expansion) OVL="$OVL;$D/overlay/xiao_expansion_base.overlay" ;;
   promicro|promicro-p2|promicro-p3|n4|n5|n5s|promicro-nand)
             M=LR-P1; [ "$V" = promicro ] || M=LR-P${V#promicro-p}  # LR-P2/P3: the same board, their own model and name
